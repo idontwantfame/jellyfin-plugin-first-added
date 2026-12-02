@@ -23,7 +23,7 @@ public sealed class FirstAddedService
     {
         if (reason.HasFlag(ItemUpdateType.MetadataEdit)) _edits[id] = date;
     }
-    private Dictionary<string, AddedRecord> _index = new(StringComparer.Ordinal);
+    private Dictionary<string, List<AddedRecord>> _index = new(StringComparer.Ordinal);
 
     public FirstAddedService(ILibraryManager library, ILedgerStore store)
         : this(library, store, () => Plugin.Instance!.Configuration) { }
@@ -38,7 +38,8 @@ public sealed class FirstAddedService
             {
                 _state = _store.Load();
                 _index = _state.Records.Values.SelectMany(r => r.Keys.Select(k => (k, r)))
-                    .ToDictionary(x => x.k, x => x.r, StringComparer.Ordinal);
+                    .GroupBy(x => x.k, StringComparer.Ordinal)
+                    .ToDictionary(g => g.Key, g => g.Select(x => x.r).DistinctBy(r => r.Id).ToList(), StringComparer.Ordinal);
             }
             return _state;
         }
@@ -65,21 +66,47 @@ public sealed class FirstAddedService
             .Where(id => config.LibraryIds.Contains(id, StringComparer.Ordinal))
             .Select(id => id + ":" + identity.Kind).Distinct(StringComparer.Ordinal).ToList();
     }
+    private IEnumerable<AddedRecord> Lookup(string key) =>
+        _index.TryGetValue(key, out var records) ? records : Enumerable.Empty<AddedRecord>();
     private (AddedRecord? Record, bool Conflict) Match(BaseItem item, ItemIdentity identity)
     {
         _ = State;
-        var matches = identity.Keys.Where(_index.ContainsKey).Select(k => _index[k]).DistinctBy(r => r.Id).ToList();
+        var strong = identity.Keys.Where(k => !IdentityBuilder.IsWeakKey(k)).ToList();
+        var weak = identity.Keys.Where(IdentityBuilder.IsWeakKey).ToList();
+        var matches = strong.SelectMany(Lookup).DistinctBy(r => r.Id).ToList();
         if (matches.Count > 1) return (null, true);
         var record = matches.SingleOrDefault();
-        if (record is not null && !IdentityBuilder.Compatible(record.Keys, identity.Keys)) return (null, true);
-        if (State.Observations.TryGetValue(item.Id.ToString("N"), out var prior)
-            && (record is null || prior.RecordId != record.Id)) return (null, true);
+        var id = Id(item);
+        State.Observations.TryGetValue(id, out var prior);
+        var priorId = prior?.RecordId;
+        // Recover a pending journal if the write was interrupted before its observation was saved.
+        if (priorId is null && weak.Count > 0 && State.Writes.TryGetValue(id, out var write)
+            && !write.ManualOverride && (write.PendingWrite || write.PendingRollback))
+            priorId = write.RecordId;
+        if (record is not null)
+        {
+            if (!IdentityBuilder.Compatible(record.Keys, strong)) return (null, true);
+        }
+        else if (weak.Count > 0)
+        {
+            if (priorId is not null)
+                record = weak.SelectMany(Lookup).FirstOrDefault(r => r.Id == priorId
+                    && (strong.Count == 0 || r.Keys.All(IdentityBuilder.IsWeakKey)));
+            else if (strong.Count == 0)
+                // A raw IMDb alias cannot identify an unobserved item, even when a record owns it.
+                return (null, true);
+        }
+        if (priorId is not null && record?.Id != priorId) return (null, true);
         return (record, false);
     }
     private void AddKeys(AddedRecord record, ItemIdentity identity)
     {
         foreach (var key in identity.Keys.Where(k => !record.Keys.Contains(k, StringComparer.Ordinal)))
-        { record.Keys.Add(key); _index.Add(key, record); }
+        {
+            record.Keys.Add(key);
+            if (!_index.TryGetValue(key, out var records)) _index[key] = records = new();
+            if (!records.Contains(record)) records.Add(record);
+        }
     }
     private AddedRecord Add(ItemIdentity identity, DateTime date)
     {
