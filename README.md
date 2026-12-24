@@ -4,7 +4,7 @@
 
 Preserve the original date a movie or episode entered your library when a quality upgrade replaces its file. A genuinely new title keeps its current date. No Sonarr or Radarr connection or credentials are needed.
 
-Version **0.1.2.0**, targeting **Jellyfin 12 / .NET 10**. Built against Jellyfin 12.0.0 APIs and verified on Jellyfin 12.4.0. Automated tests cover replacement matching, manual edits, locks, durable journals, rollback and event delivery using actual Jellyfin assemblies with a simulated repository.
+Version **0.1.3.0**, targeting **Jellyfin 12 / .NET 10**. Built against Jellyfin 12.0.0 APIs and verified on Jellyfin 12.4.0. Automated tests cover replacement matching, manual edits, locks, durable journals, rollback and event delivery using actual Jellyfin assemblies with a simulated repository.
 
 Download a ZIP from [Releases](https://github.com/idontwantfame/jellyfin-plugin-first-added/releases). To install through Jellyfin, add this plugin repository URL under Dashboard → Plugins → Repositories, then install First Added from the catalogue and restart:
 

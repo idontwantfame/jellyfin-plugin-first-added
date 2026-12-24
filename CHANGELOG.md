@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.3.0
+
+- Protect combined multi-episode files. The same series, season and episode range keeps its date; split and merged files stay new.
+- Keep episodes apart that share an IMDb ID. Before, only one of them was protected, or a new episode got the date of another one.
+- Use the date of the oldest copy when a sweep finds several copies of a new title.
+- Show in Preview why an item is skipped or conflicts, including files without provider IDs.
+- Thanks to elmakus, who found and proposed these changes.
+
 ## 0.1.2.0
 
 - Keep the original date when another plugin or a metadata edit saves an item right after its file was replaced.
