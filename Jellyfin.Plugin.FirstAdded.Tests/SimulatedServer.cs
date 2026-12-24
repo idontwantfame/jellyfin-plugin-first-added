@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using Jellyfin.Data.Enums;
+using Jellyfin.Database.Implementations.Enums;
 using Jellyfin.Plugin.FirstAdded;
 using Jellyfin.Plugin.FirstAdded.Configuration;
 using MediaBrowser.Common.Configuration;
@@ -234,7 +235,11 @@ public sealed class SimulatedServer : IDisposable
     {
         lock (_sync)
         {
-            return (query.ItemIds.Length == 0 ? _database.Values : query.ItemIds.Where(_database.ContainsKey).Select(id => _database[id]))
+            // Like the real database, this does not return items in the order of the requested IDs.
+            var requested = query.ItemIds.ToHashSet(); var items = _database.Values.Where(i => requested.Count == 0 || requested.Contains(i.Id));
+            if (query.OrderBy is [(ItemSortBy.DateCreated, var direction)])
+                items = direction == SortOrder.Ascending ? items.OrderBy(i => i.DateCreated) : items.OrderByDescending(i => i.DateCreated);
+            return items
                 .Where(i => !Hidden.Contains(i.Id)).Where(i => query.IncludeItemTypes.Length == 0
                     || query.IncludeItemTypes.Contains(i is Movie ? BaseItemKind.Movie : BaseItemKind.Episode)).ToList();
         }
@@ -296,6 +301,7 @@ public sealed class SimulatedEpisode : Episode, ISimulatedItem
         SeriesName = SeriesName,
         ParentIndexNumber = ParentIndexNumber,
         IndexNumber = IndexNumber,
+        IndexNumberEnd = IndexNumberEnd,
     };
     public override Task UpdateToRepositoryAsync(ItemUpdateType reason, CancellationToken ct) => Server!.SaveAsync(this, reason, ct);
 }

@@ -111,7 +111,8 @@
                     if (action === 'Preview') {
                         var rows = result.filter(function (row) { return row.Action !== 'Keep'; });
                         output.textContent = result.length ? rows.map(function (row) {
-                            return row.Action + ': ' + row.Name + ' | ' + row.CurrentDateUtc + ' → ' + (row.FirstAddedUtc || '(new title)');
+                            return row.Action + ': ' + row.Name + ' | '
+                                + (row.Reason || row.CurrentDateUtc + ' → ' + (row.FirstAddedUtc || '(new title)'));
                         }).concat((result.length - rows.length) + ' items keep their date.').join('\n')
                             : 'No eligible items in the saved library selection.';
                     } else output.textContent = 'Recorded: ' + result.Recorded + '; restored: ' + result.Restored + '; skipped/unchanged: ' + result.Skipped + '.';

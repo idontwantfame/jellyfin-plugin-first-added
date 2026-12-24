@@ -1,10 +1,15 @@
 namespace Jellyfin.Plugin.FirstAdded;
 
 /// <summary>The records that an identity points to, earliest first. Several records turned out to be one title.</summary>
-internal sealed record LedgerMatch(IReadOnlyList<AddedRecord> Records, bool Conflict)
+/// <param name="Records">Empty for a new title and for a conflict.</param>
+/// <param name="Problem">Why the identity conflicts, as part of a sentence for Preview and the log.</param>
+internal sealed record LedgerMatch(IReadOnlyList<AddedRecord> Records, string? Problem = null)
 {
-    public static LedgerMatch Conflicting { get; } = new([], true);
-    public static LedgerMatch None { get; } = new([], false);
+    public static LedgerMatch None { get; } = new([]);
+    public static LedgerMatch Changed { get; } = new([], "its provider IDs have changed since it was recorded");
+    public static LedgerMatch Contradicting { get; } = new([], "its provider IDs contradict a recorded title");
+    public static LedgerMatch Ambiguous { get; } = new([], "its provider IDs belong to several recorded titles");
+    public bool Conflict => Problem is not null;
     public AddedRecord? Record => Records.Count > 0 ? Records[0] : null;
 }
 
@@ -56,21 +61,27 @@ internal sealed class Ledger(ILedgerStore store)
     public LedgerMatch Match(string itemId, ItemIdentity identity, bool requested = false)
     {
         var match = MatchIgnoring(null, itemId, identity, requested);
+        if (BoundRecord(itemId) is not { } bound || match.Records.Contains(bound)) return match;
         // An item stays with its record. If its identity points elsewhere, the match was changed.
-        return State.Observations.TryGetValue(itemId, out var seen) && match.Records.All(r => r.Id != seen.RecordId)
-            ? LedgerMatch.Conflicting : match;
+        return match.Conflict && IdentityBuilder.Compatible(bound.Keys, identity.Keys) ? match : LedgerMatch.Changed;
     }
     private LedgerMatch MatchIgnoring(AddedRecord? ignored, string itemId, ItemIdentity identity, bool requested)
     {
         _ = State;
-        var records = identity.Keys.Where(_index.ContainsKey).Select(k => _index[k]).DistinctBy(r => r.Id)
+        var keys = identity.Keys.ToList();
+        if (identity.FormerKey is { } former) keys.Add(former);
+        if (identity.SharedKey is { } shared && _index.TryGetValue(shared, out var used) && IsUsedBy(used, itemId)) keys.Add(shared);
+        var records = keys.Where(_index.ContainsKey).Select(k => _index[k]).DistinctBy(r => r.Id)
             .Where(r => r != ignored).OrderBy(r => r.FirstAddedUtc).ToList();
-        if (records.Exists(r => !IdentityBuilder.Compatible(r.Keys, identity.Keys))) return LedgerMatch.Conflicting;
-        return records.Count > 1 && !Joinable(records, itemId, requested) ? LedgerMatch.Conflicting : new(records, false);
+        if (records.Exists(r => !IdentityBuilder.Compatible(r.Keys, identity.Keys))) return LedgerMatch.Contradicting;
+        return records.Count > 1 && !Joinable(records, itemId, requested) ? LedgerMatch.Ambiguous : new(records);
     }
     private bool Joinable(List<AddedRecord> records, string itemId, bool requested)
         => records.TrueForAll(a => records.TrueForAll(b => IdentityBuilder.Compatible(a.Keys, b.Keys)))
             && (requested || records.Count(r => UsedByOthers(r, itemId)) <= 1);
+    private bool IsUsedBy(AddedRecord record, string itemId)
+        => (State.Observations.TryGetValue(itemId, out var seen) && seen.RecordId == record.Id)
+            || (State.Writes.TryGetValue(itemId, out var write) && write.RecordId == record.Id);
     private bool UsedByOthers(AddedRecord record, string itemId)
         => State.Observations.Any(o => o.Value.RecordId == record.Id && o.Key != itemId)
             || State.Writes.Any(w => w.Value.RecordId == record.Id && w.Key != itemId);

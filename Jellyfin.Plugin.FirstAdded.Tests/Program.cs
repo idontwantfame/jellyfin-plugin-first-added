@@ -86,7 +86,7 @@ tests.Add(("Unidentified, virtual, combined and invalid items are skipped", asyn
     using var f = new Fixture(); var noId = f.Movie(null, old); var virtualMovie = f.Movie("301", old); virtualMovie.IsVirtualItem = true;
     var noPath = f.Movie("302", old); noPath.Path = "";
     var invalidDate = f.Movie("303", DateTime.MinValue); var series = f.Series("304");
-    var combined = f.Episode(series, 1, 1, old); combined.IndexNumberEnd = 2;
+    var combined = f.Episode(series, 1, 3, old); combined.IndexNumberEnd = 2;
     var unknownNumber = f.Episode(series, 1, 2, old); unknownNumber.ParentIndexNumber = null;
     await f.Service.InitializeAsync(default); await f.Service.ReconcileAsync(default);
     Check(f.Store.Load().Records.Count == 0, "Unreliable identities must not enter the ledger");
@@ -282,6 +282,7 @@ tests.AddRange(ManualEditTests.All(Check));
 tests.AddRange(SweepTests.All(Check));
 tests.AddRange(LedgerTests.All(Check));
 tests.AddRange(RecoveryTests.All(Check));
+tests.AddRange(MatchingTests.All(Check));
 var failures = 0;
 var selected = tests.Where(t => args.Length == 0 || args.Any(a => t.Item1.Contains(a, StringComparison.OrdinalIgnoreCase))).ToList();
 foreach (var (name, test) in selected)

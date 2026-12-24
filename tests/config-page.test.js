@@ -133,3 +133,18 @@ test('preview lists the items that need attention and counts the rest', async ()
     assert.doesNotMatch(text, /Quiet|Silent/);
     assert.match(text, /2 items keep their date/);
 });
+
+test('preview gives the reason for skipped and conflicting items', async () => {
+    const view = await open({ preview: [
+        { Action: 'Skipped', Name: 'Home video', CurrentDateUtc: '2026-10-01T09:00:00Z', FirstAddedUtc: null, Reason: 'no usable provider ID' },
+        { Action: 'Identity conflict', Name: 'Wrong', CurrentDateUtc: '2026-10-02T09:00:00Z', FirstAddedUtc: null, Reason: '<b>changed</b>' },
+        { Action: 'Record new title', Name: 'New', CurrentDateUtc: '2026-10-03T09:00:00Z', FirstAddedUtc: null },
+    ] });
+    await view.press('Preview');
+    assert.deepEqual(view.find('#FirstAddedResults').textContent.split('\n'), [
+        'Skipped: Home video | no usable provider ID',
+        'Identity conflict: Wrong | <b>changed</b>',
+        'Record new title: New | 2026-10-03T09:00:00Z → (new title)',
+        '0 items keep their date.',
+    ]);
+});

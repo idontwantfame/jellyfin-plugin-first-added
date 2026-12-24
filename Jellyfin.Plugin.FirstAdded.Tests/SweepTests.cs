@@ -72,7 +72,8 @@ public static class SweepTests
             server.AddEpisode(Guid.Empty, 1, 1, Old, server.Unselected); server.AddEpisode(Guid.Empty, 1, 2, Old);
             var movie = server.AddMovie("1", Old);
             check((await server.Service.InitializeAsync(default)).Recorded == 1, "Initialize must record the other title");
-            check((await server.Service.PreviewAsync(default)).Count == 1, "Preview must show the other title");
+            var actions = (await server.Service.PreviewAsync(default)).Select(r => r.Action).Order(StringComparer.Ordinal);
+            check(actions.SequenceEqual(["Keep", "Skipped"]), "Preview must show the other title and the skipped episode");
             server.Refresh(movie, i => i.DateCreated = Recent); await server.SettleAsync();
             await server.Service.ReconcileAsync(default);
             check(server.DateOf(movie) == Old, "The sweep must finish");

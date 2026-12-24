@@ -1,6 +1,9 @@
+using System.Text.Json.Serialization;
 using Jellyfin.Data.Enums;
+using Jellyfin.Database.Implementations.Enums;
 using Jellyfin.Plugin.FirstAdded.Configuration;
 using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
 using Microsoft.Extensions.Logging;
@@ -8,8 +11,10 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Jellyfin.Plugin.FirstAdded;
 
+/// <param name="Reason">Why an item is skipped or conflicts. Left out of the answer for all other items.</param>
 public sealed record DatePreview(string ItemId, string Name, DateTime CurrentDateUtc,
-    DateTime? FirstAddedUtc, string Action);
+    DateTime? FirstAddedUtc, string Action,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Reason = null);
 public sealed record RunResult(int Recorded, int Restored, int Skipped);
 
 /// <summary>Serializes settings, ledger changes and repository writes through the plugin gate.</summary>
@@ -49,13 +54,19 @@ public sealed class FirstAddedService
         finally { Plugin.MutationGate.Release(); }
     }
 
-    private IReadOnlyList<Guid> ItemIds() => _library.GetItemIds(Eligible());
-    /// <summary>Loads detached copies. They are good for decisions, but must never be saved.</summary>
+    /// <summary>The oldest item comes first, so the earliest of several copies decides about the date of a new title.</summary>
+    private IReadOnlyList<Guid> ItemIds()
+    {
+        var query = Eligible();
+        query.OrderBy = [(ItemSortBy.DateCreated, SortOrder.Ascending)];
+        return _library.GetItemIds(query);
+    }
+    /// <summary>Loads detached copies, oldest first. They are good for decisions, but must never be saved.</summary>
     private IReadOnlyList<BaseItem> Load(Guid[] ids)
     {
         var query = Eligible();
         query.ItemIds = ids;
-        return _library.GetItemList(query);
+        return _library.GetItemList(query).OrderBy(Date).ToList();
     }
     private static InternalItemsQuery Eligible() => new()
     {
@@ -63,14 +74,14 @@ public sealed class FirstAddedService
         Recursive = true,
         IsVirtualItem = false,
     };
-    private List<string> Scopes(BaseItem item, ItemIdentity identity)
+    private List<string> Scopes(BaseItem item, string kind)
     {
         var config = _configuration();
-        if ((identity.Kind == "Movie" && !config.IncludeMovies)
-            || (identity.Kind == "Episode" && !config.IncludeEpisodes)) return new();
+        if ((kind == "Movie" && !config.IncludeMovies)
+            || (kind == "Episode" && !config.IncludeEpisodes)) return new();
         return _library.GetCollectionFolders(item).Select(f => f.Id.ToString("N"))
             .Where(id => config.LibraryIds.Contains(id, StringComparer.Ordinal))
-            .Select(id => id + ":" + identity.Kind).Distinct(StringComparer.Ordinal).ToList();
+            .Select(id => id + ":" + kind).Distinct(StringComparer.Ordinal).ToList();
     }
     private static string Id(BaseItem item) => item.Id.ToString("N");
     private static DateTime Date(BaseItem item) => IdentityBuilder.Utc(item.DateCreated);
@@ -97,7 +108,7 @@ public sealed class FirstAddedService
     {
         var id = Id(item);
         var identity = IdentityBuilder.Build(item, _library);
-        var scopes = identity is null ? [] : Scopes(item, identity);
+        var scopes = identity is null ? [] : Scopes(item, identity.Kind);
         if (scopes.Count == 0 && _ledger.BoundRecord(id) is null) return null;
         identity ??= new(string.Empty, []);
         var date = Date(item);
@@ -145,12 +156,20 @@ public sealed class FirstAddedService
         var rows = new List<DatePreview>();
         foreach (var ids in ItemIds().Chunk(BatchSize))
         {
-            rows.AddRange(await Exclusive(() => Task.FromResult(Load(ids).Select(item => Assess(item, _edits.Pending(item.Id))).OfType<Assessment>()
-                .Where(a => a.Action != DateAction.NotSelected)
-                .Select(a => new DatePreview(a.Id, Label(a.Item), a.Date, a.Edited ?? a.Match.Record?.FirstAddedUtc,
-                    DateDecision.Describe(a.Action))).ToList()), ct).ConfigureAwait(false));
+            rows.AddRange(await Exclusive(() => Task.FromResult(Load(ids).Select(Announce).OfType<DatePreview>().ToList()), ct).ConfigureAwait(false));
         }
         return rows;
+    }
+    private DatePreview? Announce(BaseItem item)
+    {
+        if (IdentityBuilder.Build(item, _library, out var problem) is null)
+        {
+            return Scopes(item, item is Movie ? "Movie" : "Episode").Count == 0 ? null
+                : new(Id(item), Label(item), Date(item), null, "Skipped", problem);
+        }
+        return Assess(item, _edits.Pending(item.Id)) is not { Action: not DateAction.NotSelected } found ? null
+            : new(found.Id, Label(item), found.Date, found.Edited ?? found.Match.Record?.FirstAddedUtc,
+                DateDecision.Describe(found.Action), found.Match.Problem);
     }
 
     /// <summary>
@@ -187,11 +206,11 @@ public sealed class FirstAddedService
     {
         var identity = IdentityBuilder.Build(item, _library);
         var date = Date(item);
-        if (identity is null || Scopes(item, identity).Count == 0 || !Dates.Valid(date)) return Outcome.OutOfScope;
+        if (identity is null || Scopes(item, identity.Kind).Count == 0 || !Dates.Valid(date)) return Outcome.OutOfScope;
         var id = Id(item);
         var match = _ledger.Match(id, identity, requested: true);
         var record = match.Conflict ? _ledger.Rebind(id, identity, date) : null;
-        if (match.Conflict && record is null) { ReportSkipped(item, DateAction.Conflict); return Outcome.Conflict; }
+        if (match.Conflict && record is null) { ReportSkipped(item, DateAction.Conflict, match); return Outcome.Conflict; }
         var isNew = match is { Conflict: false, Record: null };
         record ??= isNew ? _ledger.Add(identity, date) : _ledger.Join(match.Records);
         if (isNew) created.Add(record.Id);
@@ -237,7 +256,8 @@ public sealed class FirstAddedService
     {
         var report = new RunReport();
         // The newest event of an item is enough: it has the current date, and edits are kept by the tracker.
-        var latest = changes.GroupBy(c => c.ItemId).Select(g => g.Last()).ToList();
+        // The oldest item comes first here too, in case several copies of a new title arrive together.
+        var latest = changes.GroupBy(c => c.ItemId).Select(g => g.Last()).OrderBy(c => c.DateUtc).ToList();
         await RunBatchAsync(latest, change => change.ItemId, PlanEvent, report, ct).ConfigureAwait(false);
         return report;
     }, ct);
@@ -385,7 +405,7 @@ public sealed class FirstAddedService
                 var record = _ledger.Add(found.Identity, found.Edited ?? found.Date);
                 _ledger.Observe(found.Id, record, found.Date);
                 if (Dates.Same(record.FirstAddedUtc, found.Date)) return Outcome.Recorded;
-                PlanRestore(found with { Match = new([record], false) }, batch); // A refresh has overtaken the edit.
+                PlanRestore(found with { Match = new([record]) }, batch); // A refresh has overtaken the edit.
                 return null;
             case DateAction.Keep:
                 Settle(found);
@@ -394,7 +414,7 @@ public sealed class FirstAddedService
                 PlanRestore(found, batch);
                 return null;
         }
-        ReportSkipped(found.Item, found.Action, found.Match.Record);
+        ReportSkipped(found.Item, found.Action, found.Match);
         // Skipped items keep their last date up to date. Otherwise a later title edit would look like a date edit.
         if (Dates.Valid(found.Date) && _ledger.BoundRecord(found.Id) is { } bound) _ledger.Observe(found.Id, bound, found.Date);
         return isManual ? Outcome.ManualDate : found.Action switch
@@ -495,8 +515,9 @@ public sealed class FirstAddedService
         report.Fail(ex);
     }
     /// <summary>Names an item that needs attention once, not in every sweep.</summary>
-    private void ReportSkipped(BaseItem item, DateAction action, AddedRecord? record = null)
+    private void ReportSkipped(BaseItem item, DateAction action, LedgerMatch match)
     {
+        var record = match.Record;
         var unusable = action == DateAction.InvalidDate && record is not null && !Dates.Valid(record.FirstAddedUtc);
         if ((action != DateAction.Conflict && !unusable) || !_reported.Add(Id(item))) return;
         if (unusable)
@@ -505,8 +526,8 @@ public sealed class FirstAddedService
                 Label(item), item.Id, record!.FirstAddedUtc);
             return;
         }
-        _logger.LogWarning("First Added skips {Item} ({ItemId:N}): its provider IDs do not fit the recorded title. If its match was corrected, initialize again.",
-            Label(item), item.Id);
+        _logger.LogWarning("First Added skips {Item} ({ItemId:N}): {Problem}. If its match was corrected, initialize again.",
+            Label(item), item.Id, match.Problem);
     }
     private void LogSummary(string run, RunReport report)
         => _logger.Log(report.ChangedAnything ? LogLevel.Information : LogLevel.Debug, "First Added: {Run} finished. {Report}", run, report);

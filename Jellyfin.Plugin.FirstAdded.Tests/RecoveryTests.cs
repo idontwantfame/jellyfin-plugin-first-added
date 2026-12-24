@@ -186,7 +186,7 @@ public static class RecoveryTests
             server.Refresh(second, i => i.SetProviderId(MetadataProvider.Imdb, "tt0000001")); var first = server.AddMovie("1", Old);
             await server.SettleAsync(); await server.Service.InitializeAsync(default);
             server.ChangeUnseen(second, i => i.DateCreated = Recent);
-            server.ChangeUnseen(first, i => i.SetProviderId(MetadataProvider.Imdb, "tt0000001"));
+            server.ChangeUnseen(first, i => { i.DateCreated = Recent.AddDays(1); i.SetProviderId(MetadataProvider.Imdb, "tt0000001"); }); // Comes after the repair.
             await server.Service.ReconcileAsync(default); await server.RestartAsync(); await server.Service.ReconcileAsync(default);
             check(server.Store.Load().Records.Count == 1, "Both IDs belong to one title");
             check(server.DateOf(first) == Old && server.DateOf(second) == Old, "Both versions must get the earliest date");
