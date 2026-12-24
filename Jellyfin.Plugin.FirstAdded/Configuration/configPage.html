@@ -11,8 +11,8 @@
 <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="IncludeEpisodes"><span>Episodes</span></label>
 <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="RespectManualDateEdits"><span>Use manually edited dates as the new baseline</span></label>
 <h3>Libraries</h3><div id="FirstAddedLibraries"></div>
-<p>Newly selected libraries and item types need initialization before preservation starts. Metadata locks are respected. Provider IDs identify titles across file replacements; unmatched or conflicting identities are skipped.</p>
-<button is="emby-button" type="submit" class="raised button-submit block"><span>Save settings</span></button>
+<p>Newly selected libraries and item types need initialization before preservation starts. Metadata locks are respected. Provider IDs identify titles across file replacements; unmatched or conflicting identities are skipped. After you correct the match of a title, initialize again to accept it.</p>
+<button is="emby-button" type="submit" class="raised button-submit block" disabled><span>Save settings</span></button>
 </form>
 <h3>Dates and recovery</h3>
 <p id="FirstAddedStatus" role="status"></p>
@@ -29,7 +29,8 @@
     var id = 'c7d4af3e-1b9d-4f06-b0c8-cce9bc55ac91';
     var page = document.querySelector('#FirstAddedConfigPage');
     var fields = ['Enabled', 'IncludeMovies', 'IncludeEpisodes', 'RespectManualDateEdits'];
-    var config;
+    var save = page.querySelector('button[type="submit"]');
+    var config = null;
     var busy = false;
     function request(action) {
         return ApiClient.ajax({type: action === 'Status' || action === 'Preview' ? 'GET' : 'POST',
@@ -44,15 +45,33 @@
             return data;
         });
     }
+    // The action itself has succeeded here, so a missing status must not be reported as its failure.
+    function refreshStatus() {
+        return status().catch(function () {
+            page.querySelector('#FirstAddedStatus').textContent = 'The status could not be loaded. Check the Jellyfin log.';
+        });
+    }
+    function selectedLibraries() {
+        var boxes = Array.from(page.querySelectorAll('[data-library]'));
+        var shown = boxes.map(function (input) { return input.dataset.library; });
+        // Keep what the page could not show, so that a failed load or a missing library never clears the selection.
+        return (config.LibraryIds || []).filter(function (library) { return shown.indexOf(library) === -1; })
+            .concat(boxes.filter(function (input) { return input.checked; }).map(function (input) { return input.dataset.library; }));
+    }
     function load() {
+        config = null; save.disabled = true;
+        var container = page.querySelector('#FirstAddedLibraries');
+        container.textContent = '';
         return ApiClient.getPluginConfiguration(id).then(function (value) {
-            config = value;
             fields.forEach(function (name) { page.querySelector('#' + name).checked = !!value[name]; });
-            return status();
+            config = value; save.disabled = false;
+            return status().catch(function () {
+                page.querySelector('#FirstAddedStatus').textContent = 'The libraries and the status could not be loaded. '
+                    + 'Check the Jellyfin log. Saving keeps your library selection.';
+                return {Libraries: []};
+            });
         }).then(function (data) {
-            var container = page.querySelector('#FirstAddedLibraries');
-            container.textContent = '';
-            data.Libraries.forEach(function (library) {
+            data.Libraries.filter(function (library) { return library.Id; }).forEach(function (library) {
                 var label = document.createElement('label'); label.className = 'checkboxContainer';
                 var checkbox = document.createElement('input'); checkbox.type = 'checkbox';
                 checkbox.setAttribute('is', 'emby-checkbox'); checkbox.dataset.library = normalized(library.Id);
@@ -72,11 +91,12 @@
     page.addEventListener('pageshow', function () { run(load); });
     page.querySelector('form').addEventListener('submit', function (event) {
         event.preventDefault();
+        if (!config) return;
         run(function () {
             fields.forEach(function (name) { config[name] = page.querySelector('#' + name).checked; });
-            config.LibraryIds = Array.from(page.querySelectorAll('[data-library]:checked')).map(function (input) { return input.dataset.library; });
+            config.LibraryIds = selectedLibraries();
             return ApiClient.updatePluginConfiguration(id, config).then(function () {
-                Dashboard.alert('Settings saved. Newly selected scopes need initialization.'); return status();
+                Dashboard.alert('Settings saved. Newly selected scopes need initialization.'); return refreshStatus();
             });
         });
     });
@@ -89,11 +109,13 @@
                 return request(action).then(function (result) {
                     var output = page.querySelector('#FirstAddedResults');
                     if (action === 'Preview') {
-                        output.textContent = result.map(function (row) {
+                        var rows = result.filter(function (row) { return row.Action !== 'Keep'; });
+                        output.textContent = result.length ? rows.map(function (row) {
                             return row.Action + ': ' + row.Name + ' | ' + row.CurrentDateUtc + ' → ' + (row.FirstAddedUtc || '(new title)');
-                        }).join('\n') || 'No eligible items in the saved library selection.';
+                        }).concat((result.length - rows.length) + ' items keep their date.').join('\n')
+                            : 'No eligible items in the saved library selection.';
                     } else output.textContent = 'Recorded: ' + result.Recorded + '; restored: ' + result.Restored + '; skipped/unchanged: ' + result.Skipped + '.';
-                    return status();
+                    return refreshStatus();
                 });
             });
         });

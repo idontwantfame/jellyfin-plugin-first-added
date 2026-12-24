@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Jellyfin.Plugin.FirstAdded;
 
 public sealed class AddedRecord
@@ -10,6 +12,9 @@ public sealed class ItemObservation
 {
     public string RecordId { get; set; } = string.Empty;
     public DateTime LastDateUtc { get; set; }
+    /// <summary>When a sweep first noticed that the item is gone. Version 0.1.1.0 ignores this field.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTime? MissingSinceUtc { get; set; }
 }
 public sealed class DateWrite
 {

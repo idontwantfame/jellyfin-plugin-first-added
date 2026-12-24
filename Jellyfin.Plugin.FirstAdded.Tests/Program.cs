@@ -278,8 +278,19 @@ tests.Add(("Admin API and release DLL privacy", () =>
     return Task.CompletedTask;
 }
 ));
-foreach (var (name, test) in tests) { await test(); Console.WriteLine("PASS " + name); }
-Console.WriteLine($"Passed {tests.Count} scenarios, {checks} assertions.");
+tests.AddRange(ManualEditTests.All(Check));
+tests.AddRange(SweepTests.All(Check));
+tests.AddRange(LedgerTests.All(Check));
+tests.AddRange(RecoveryTests.All(Check));
+var failures = 0;
+var selected = tests.Where(t => args.Length == 0 || args.Any(a => t.Item1.Contains(a, StringComparison.OrdinalIgnoreCase))).ToList();
+foreach (var (name, test) in selected)
+{
+    try { await test().WaitAsync(TimeSpan.FromMinutes(1)); Console.WriteLine("PASS " + name); }
+    catch (Exception ex) { failures++; Console.WriteLine($"FAIL {name}\n     {ex.GetType().Name}: {ex.Message}"); }
+}
+Console.WriteLine($"{(failures == 0 ? "Passed" : $"{failures} failed of")} {selected.Count} scenarios, {checks} assertions.");
+return failures == 0 && selected.Count > 0 ? 0 : 1;
 
 public class Stub<T> : DispatchProxy where T : class
 {
@@ -309,7 +320,8 @@ public sealed class Fixture : IDisposable
         {
             switch (m.Name)
             {
-                case "GetItemList": return Items.Where(i => i is MediaBrowser.Controller.Entities.Movies.Movie or MediaBrowser.Controller.Entities.TV.Episode).ToList();
+                case "GetItemList": return Matching((InternalItemsQuery)a![0]!).ToList();
+                case "GetItemIds": return Matching((InternalItemsQuery)a![0]!).Select(i => i.Id).ToList();
                 case "GetItemById": return Items.FirstOrDefault(i => i.Id == (Guid)a![0]!);
                 case "GetCollectionFolders": return new List<Folder> { Folder };
                 case "add_ItemAdded": Added += (EventHandler<ItemChangeEventArgs>)a![0]!; return null;
@@ -322,6 +334,9 @@ public sealed class Fixture : IDisposable
         var paths = Stub<IApplicationPaths>.Create((m, a) => m.Name.StartsWith("get_") ? Root : null);
         Store = new(new LedgerStore(paths)); Service = new(Library, Store, () => Config);
     }
+    private IEnumerable<BaseItem> Matching(InternalItemsQuery query)
+        => Items.Where(i => i is MediaBrowser.Controller.Entities.Movies.Movie or MediaBrowser.Controller.Entities.TV.Episode)
+            .Where(i => query.ItemIds.Length == 0 || query.ItemIds.Contains(i.Id));
     public void Restart() => Service = new(Library, Store, () => Config);
     public TestMovie Movie(string? provider, DateTime date)
     {

@@ -9,6 +9,8 @@ namespace Jellyfin.Plugin.FirstAdded;
 public sealed class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
 {
     internal static SemaphoreSlim MutationGate { get; } = new(1, 1);
+    /// <summary>How long a settings save waits for the running batch.</summary>
+    internal static TimeSpan SettingsTimeout { get; set; } = TimeSpan.FromSeconds(30);
     public static Plugin? Instance { get; private set; }
     public Plugin(IApplicationPaths paths, IXmlSerializer serializer) : base(paths, serializer) => Instance = this;
     public override string Name => "First Added";
@@ -21,7 +23,9 @@ public sealed class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
             throw new ArgumentException("Library IDs must be valid GUIDs.");
         incoming.LibraryIds = incoming.LibraryIds.Select(id => Guid.Parse(id).ToString("N"))
             .Distinct(StringComparer.Ordinal).ToList();
-        MutationGate.Wait();
+        // Asynchronous waiters are served in turn. A synchronous Wait could lose the gate to the next batch again and again.
+        if (!MutationGate.WaitAsync(SettingsTimeout).GetAwaiter().GetResult())
+            throw new TimeoutException("First Added is busy and did not save the settings. Try again in a moment.");
         try { base.UpdateConfiguration(incoming); }
         finally { MutationGate.Release(); }
     }

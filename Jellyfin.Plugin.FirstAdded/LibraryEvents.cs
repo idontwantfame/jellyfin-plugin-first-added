@@ -7,8 +7,7 @@ namespace Jellyfin.Plugin.FirstAdded;
 
 public sealed class LibraryEvents : BackgroundService
 {
-    private sealed record Change(Guid Id, DateTime Date, ItemUpdateType Reason);
-    private readonly Channel<Change> _changes = Channel.CreateUnbounded<Change>(new() { SingleReader = true });
+    private readonly Channel<LibraryChange> _changes = Channel.CreateUnbounded<LibraryChange>(new() { SingleReader = true });
     private readonly ILibraryManager _library;
     private readonly FirstAddedService _service;
     private readonly ILogger<LibraryEvents> _logger;
@@ -27,18 +26,21 @@ public sealed class LibraryEvents : BackgroundService
         if (args.Item is not MediaBrowser.Controller.Entities.Movies.Movie
             && args.Item is not MediaBrowser.Controller.Entities.TV.Episode) return;
         var date = IdentityBuilder.Utc(args.Item.DateCreated);
-        _service.CaptureEdit(args.Item.Id, date, reason);
-        _changes.Writer.TryWrite(new(args.Item.Id, date, reason));
+        _changes.Writer.TryWrite(new(args.Item.Id, date, _service.CaptureEdit(args.Item.Id, date, reason)));
     }
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         try
         {
-            await foreach (var change in _changes.Reader.ReadAllAsync(stoppingToken).ConfigureAwait(false))
+            while (await _changes.Reader.WaitToReadAsync(stoppingToken).ConfigureAwait(false))
             {
-                try { await _service.ProcessEventAsync(change.Id, change.Date, change.Reason, stoppingToken).ConfigureAwait(false); }
+                // Events that are waiting together share the ledger saves. A single event is not delayed.
+                var batch = new List<LibraryChange>();
+                while (batch.Count < FirstAddedService.BatchSize && _changes.Reader.TryRead(out var change)) batch.Add(change);
+                try { await _service.ProcessEventsAsync(batch, stoppingToken).ConfigureAwait(false); }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
-                catch (Exception ex) { _logger.LogError(ex, "First Added could not process a library event; preservation will retry on the next run."); }
+                catch (Exception ex)
+                { _logger.LogError(ex, "First Added could not process {Count} library events; preservation will retry on the next run.", batch.Count); }
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
@@ -48,6 +50,10 @@ public sealed class LibraryEvents : BackgroundService
         _library.ItemAdded -= Added;
         _library.ItemUpdated -= Updated;
         _changes.Writer.TryComplete();
+        // Finish the queue first: a manual date edit in it cannot be recognized any more after the restart.
+        // The server ends the wait through the token when its own time limit for the shutdown is over.
+        try { if (ExecuteTask is { } worker) await worker.WaitAsync(ct).ConfigureAwait(false); }
+        catch (OperationCanceledException) { _logger.LogWarning("First Added had to stop before all library events were processed."); }
         await base.StopAsync(ct).ConfigureAwait(false);
     }
     public override void Dispose()

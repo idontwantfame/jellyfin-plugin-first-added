@@ -26,7 +26,8 @@ public static class IdentityBuilder
         if (episode.IndexNumber is not >= 0 || episode.ParentIndexNumber is not >= 0
             || (episode.IndexNumberEnd is { } end && end != episode.IndexNumber)) return null;
         AddProviderKeys(keys, "episode", item);
-        if (library.GetItemById(episode.SeriesId) is Series series)
+        // Jellyfin rejects an empty ID with an exception, and loose episode files have no series.
+        if (episode.SeriesId != Guid.Empty && library.GetItemById(episode.SeriesId) is Series series)
         {
             var seriesKeys = new List<string>();
             AddProviderKeys(seriesKeys, "series", series);
