@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.2.0
+
+- Keep the original date when another plugin or a metadata edit saves an item right after its file was replaced.
+- Never overwrite metadata that was changed during a sweep. Keep manual date edits that are made during a sweep, before a restart, or while preservation is disabled.
+- Repair and roll back the remaining items when one item fails, and support episodes without a series.
+- Accept a corrected match when you initialize again, join split records of the same title, and end interrupted rollbacks.
+- Work in batches: large sweeps save the ledger far less often, and settings can be saved while a sweep runs.
+- Keep the library selection when the settings page could not load completely. Preview lists only the items that need attention.
+- Log each changed date, each conflicting item and a summary of each sweep.
+- Refuse to start over when `ledger.json` is missing but its backup exists. A single recorded date in the future no longer blocks the plugin.
+- Remove the rollback data of items that have been missing for 30 days. Recorded dates stay.
+- Keep older versions in the catalogue when packaging, and build releases with pinned actions and packages.
+
 ## 0.1.1.0
 
 - Add the First Added calendar and play logo to the README and plugin catalogue.
