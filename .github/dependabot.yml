@@ -1,0 +1,7 @@
+# The Jellyfin packages are left out on purpose: they set the oldest server version that the plugin supports.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly

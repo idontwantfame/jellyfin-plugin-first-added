@@ -4,30 +4,60 @@ on:
     tags:
       - 'v[0-9]*.[0-9]*.[0-9]*.[0-9]*'
 permissions:
-  contents: write
+  contents: read
 jobs:
-  release:
+  build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           dotnet-version: '10.0.x'
+      - name: Fetch the annotated tag, because the checkout has only its commit
+        run: |
+          git fetch --force --no-tags --depth=1 origin "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+          test "$(git cat-file -t "refs/tags/$GITHUB_REF_NAME")" = tag
       - name: Verify release tag matches assembly version
         run: |
           version=$(python3 -c 'import xml.etree.ElementTree as ET; print(ET.parse("Jellyfin.Plugin.FirstAdded/Jellyfin.Plugin.FirstAdded.csproj").findtext(".//AssemblyVersion"))')
           test "$GITHUB_REF_NAME" = "v$version"
-      - run: dotnet build Jellyfin.Plugin.FirstAdded.Tests -c Release --warnaserror
+      - run: dotnet restore Jellyfin.Plugin.FirstAdded.Tests --locked-mode
+      - run: dotnet build Jellyfin.Plugin.FirstAdded.Tests -c Release --no-restore --warnaserror
       - run: dotnet run --project Jellyfin.Plugin.FirstAdded.Tests -c Release --no-build
+      - run: node --test tests/config-page.test.js
       - run: python3 -m unittest discover -s tests
-      - run: python3 scripts/package.py --repository "$GITHUB_REPOSITORY"
+      - name: Package with the date and the text of the tag
+        run: |
+          tag() { TZ=UTC git for-each-ref --format="$1" "refs/tags/$GITHUB_REF_NAME"; }
+          python3 scripts/package.py --repository "$GITHUB_REPOSITORY" \
+            --timestamp "$(tag '%(taggerdate:format-local:%Y-%m-%dT%H:%M:%SZ)')"
+          tag '%(contents:subject)%0a%0a%(contents:body)' > dist/notes.md
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: first-added
+          path: dist/*
+          if-no-files-found: error
+  # Only this job may write to the repository. It runs no code from the repository or its packages.
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: first-added
+          path: dist
       - name: Publish release and checksums
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           gh release create "$GITHUB_REF_NAME" \
             dist/*.zip dist/*.zip.sha256 dist/*.zip.md5 \
             dist/manifest.json dist/metadata.json \
-            --verify-tag --title "First Added ${GITHUB_REF_NAME#v}" --notes-from-tag
+            --verify-tag --title "First Added ${GITHUB_REF_NAME#v}" --notes-file dist/notes.md

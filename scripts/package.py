@@ -1,18 +1,60 @@
 """Package a pre-built Release DLL, excluding private state and debug symbols."""
 from pathlib import Path
 import argparse
+import datetime
 import hashlib
 import json
 import re
+import sys
 import xml.etree.ElementTree as ET
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
+GUID = "c7d4af3e-1b9d-4f06-b0c8-cce9bc55ac91"
+TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+
+
+def published_versions(repository: str) -> list[dict]:
+    """The catalogue entries whose downloads belong to this repository. A fork must not list those of the original."""
+    path = ROOT / "manifest.json"
+    if not path.is_file():
+        raise SystemExit("manifest.json is missing, so the published versions are unknown.")
+    downloads = f"https://github.com/{repository}/releases/download/"
+    return [entry for plugin in json.loads(path.read_text(encoding="utf-8")) if plugin["guid"] == GUID
+            for entry in plugin["versions"] if entry["sourceUrl"].startswith(downloads)]
+
+
+def changelog_of(version: str) -> str:
+    path = ROOT / "CHANGELOG.md"
+    text = path.read_text(encoding="utf-8") if path.is_file() else ""
+    section = re.search(rf"^## {re.escape(version)}$(.*?)(?=^## |\Z)", text, re.MULTILINE | re.DOTALL)
+    if section is None or not section[1].strip():
+        raise SystemExit(f"CHANGELOG.md has no section for {version}.")
+    return section[1].strip()
+
+
+def assembly_version(dll: bytes) -> str | None:
+    """Read the version from the file properties that the compiler adds to the DLL."""
+    found = re.search("Assembly Version".encode("utf-16-le") + rb"(?:\x00\x00)+((?:[0-9.]\x00)+)", dll)
+    return found[1].decode("utf-16-le") if found else None
+
+
+def version_order(entry: dict) -> tuple[int, ...]:
+    return tuple(int(part) for part in entry["version"].split("."))
+
+
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--repository", default="idontwantfame/jellyfin-plugin-first-added")
-repository = parser.parse_args().repository
+parser.add_argument("--timestamp", help="release date in UTC, such as 2026-01-31T12:00:00Z (default: as published, or today)")
+options = parser.parse_args()
+repository = options.repository
 if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
     raise SystemExit("Repository must be owner/name.")
+if options.timestamp is not None:
+    try:
+        datetime.datetime.strptime(options.timestamp, TIMESTAMP_FORMAT)
+    except ValueError:
+        raise SystemExit("Timestamp must look like 2026-01-31T12:00:00Z.") from None
 PROJECT = ROOT / "Jellyfin.Plugin.FirstAdded"
 version = ET.parse(PROJECT / "Jellyfin.Plugin.FirstAdded.csproj").findtext(".//AssemblyVersion")
 dll = PROJECT / "bin/Release/net10.0/Jellyfin.Plugin.FirstAdded.dll"
@@ -23,6 +65,14 @@ for value in (str(Path.home()), str(ROOT)):
     for encoding in ("utf-8", "utf-16-le"):
         if value.encode(encoding) in payload:
             raise SystemExit("Refusing to package a DLL containing a local build path.")
+built_version = assembly_version(payload)
+if built_version != version:
+    raise SystemExit(f"The DLL has version {built_version}, but the project has {version}. Build the Release configuration again.")
+published = published_versions(repository)
+previous = next((entry for entry in published if entry["version"] == version), None)
+changelog = changelog_of(version)
+today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT00:00:00Z")
+timestamp = options.timestamp or (previous["timestamp"] if previous else today)
 output = ROOT / "dist"
 output.mkdir(exist_ok=True)
 archive = output / f"first-added_{version}.zip"
@@ -39,14 +89,14 @@ for algorithm in ("sha256", "md5"):
 metadata = {
     "category": "Metadata",
     "description": "Preserve original date-added timestamps across movie and episode file replacements.",
-    "guid": "c7d4af3e-1b9d-4f06-b0c8-cce9bc55ac91",
+    "guid": GUID,
     "name": "First Added",
     "overview": "Preserve original date-added timestamps",
     "owner": repository.split("/")[0],
     "targetAbi": "12.0.0.0",
     "version": version,
-    "changelog": "Add the First Added logo to the README and plugin catalogue, including catalogue images for forked repositories.",
-    "timestamp": "2026-11-02T00:00:00Z",
+    "changelog": changelog,
+    "timestamp": timestamp,
 }
 (output / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
 entry = {key: metadata[key] for key in ("version", "changelog", "targetAbi", "timestamp")}
@@ -54,6 +104,9 @@ entry["sourceUrl"] = f"https://github.com/{repository}/releases/download/v{versi
 entry["checksum"] = hashlib.md5(archive.read_bytes()).hexdigest()
 manifest = {key: metadata[key] for key in ("guid", "name", "description", "overview", "owner", "category")}
 manifest["imageUrl"] = f"https://raw.githubusercontent.com/{repository}/main/assets/logo.png"
-manifest["versions"] = [entry]
+others = [older for older in published if older["version"] != version]
+manifest["versions"] = sorted([entry, *others], key=version_order, reverse=True)
 (output / "manifest.json").write_text(json.dumps([manifest], indent=2) + "\n", encoding="utf-8")
+if previous and previous["checksum"] != entry["checksum"]:
+    print(f"{version} is already published with a different checksum. Raise the version before you publish this build.", file=sys.stderr)
 print(archive.name)

@@ -6,6 +6,7 @@
     <FileVersion>0.1.1.0</FileVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <PathMap>$(MSBuildProjectDirectory)=/_/FirstAdded</PathMap>
   </PropertyGroup>
   <ItemGroup>
