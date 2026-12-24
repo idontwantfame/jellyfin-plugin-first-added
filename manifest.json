@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/idontwantfame/jellyfin-plugin-first-added/main/assets/logo.png",
     "versions": [
       {
+        "version": "0.1.2.0",
+        "changelog": "- Keep the original date when another plugin or a metadata edit saves an item right after its file was replaced.\n- Never overwrite metadata that was changed during a sweep. Keep manual date edits that are made during a sweep, before a restart, or while preservation is disabled.\n- Repair and roll back the remaining items when one item fails, and support episodes without a series.\n- Accept a corrected match when you initialize again, join split records of the same title, and end interrupted rollbacks.\n- Work in batches: large sweeps save the ledger far less often, and settings can be saved while a sweep runs.\n- Keep the library selection when the settings page could not load completely. Preview lists only the items that need attention.\n- Log each changed date, each conflicting item and a summary of each sweep.\n- Refuse to start over when `ledger.json` is missing but its backup exists. A single recorded date in the future no longer blocks the plugin.\n- Remove the rollback data of items that have been missing for 30 days. Recorded dates stay.\n- Keep older versions in the catalogue when packaging, and build releases with pinned actions and packages.",
+        "targetAbi": "12.0.0.0",
+        "timestamp": "2026-12-24T16:06:56Z",
+        "sourceUrl": "https://github.com/idontwantfame/jellyfin-plugin-first-added/releases/download/v0.1.2.0/first-added_0.1.2.0.zip",
+        "checksum": "82bd54593a8f958e5298e31dffeeef29"
+      },
+      {
         "version": "0.1.1.0",
         "changelog": "Add the First Added logo to the README and plugin catalogue, including catalogue images for forked repositories.",
         "targetAbi": "12.0.0.0",
